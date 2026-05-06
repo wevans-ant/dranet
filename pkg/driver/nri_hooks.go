@@ -311,12 +311,16 @@ func (np *NetworkDriver) stopPodSandbox(_ context.Context, pod *api.PodSandbox, 
 	}
 	for deviceName, config := range podConfig {
 		if err := nsDetachNetdev(ns, config.NetworkInterfaceConfigInPod.Interface.Name, config.NetworkInterfaceConfigInHost.Interface.Name); err != nil {
-			klog.Infof("fail to return network device %s : %v", deviceName, err)
+			// A "Link not found" here typically means the workload
+			// unbound the NIC from its kernel driver. The device will
+			// not be published again until it is rebound, so surface
+			// this at Warning so operators notice the lost capacity.
+			klog.Warningf("StopPodSandbox: failed to return network device %s (host interface %s) to the root namespace: %v", deviceName, config.NetworkInterfaceConfigInHost.Interface.Name, err)
 		}
 
 		if !np.rdmaSharedMode && config.RDMADevice.LinkDev != "" {
 			if err := nsDetachRdmadev(ns, config.RDMADevice.LinkDev); err != nil {
-				klog.Infof("fail to return rdma device %s : %v", deviceName, err)
+				klog.Warningf("StopPodSandbox: failed to return RDMA device %s to the root namespace: %v", deviceName, err)
 			}
 		}
 	}

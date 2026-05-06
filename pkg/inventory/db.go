@@ -59,6 +59,12 @@ var (
 	// ignoredInterfaceNames is a set of network interface names that are typically
 	// created by CNI plugins or are otherwise not relevant for DRA resource exposure.
 	ignoredInterfaceNames = sets.New("cilium_net", "cilium_host", "docker0")
+
+	// nonNetdevDrivers is a set of kernel drivers that bind to PCI network
+	// devices without creating a kernel netdev (e.g., for userspace I/O or
+	// passthrough). A device bound to one of these, or to no driver at all,
+	// cannot be moved into a pod namespace and must not be published.
+	nonNetdevDrivers = sets.New("vfio-pci", "uio_pci_generic", "igb_uio", "pci-stub")
 )
 
 type DB struct {
@@ -226,6 +232,18 @@ func (db *DB) discoverPCIDevices() []resourceapi.Device {
 
 	for _, pciDev := range pci.Devices {
 		if !isNetworkDevice(pciDev) {
+			continue
+		}
+		// A PCI network device whose kernel driver has been unbound, or
+		// replaced with a non-netdev driver such as vfio-pci, has no
+		// netdev anywhere for dranet to act on. Publishing it would let
+		// the scheduler allocate it while NodePrepareResources can only
+		// fail with "no interface name in local store", trapping every
+		// pod that lands on the device. This is distinct from a device
+		// whose netdev has merely been moved into a pod's namespace,
+		// where the original driver remains bound (see #97 / #178).
+		if pciDev.Driver == "" || nonNetdevDrivers.Has(pciDev.Driver) {
+			klog.Warningf("PCI network device %s is bound to driver %q which does not provide a netdev; not publishing it", pciDev.Address, pciDev.Driver)
 			continue
 		}
 		device := resourceapi.Device{
